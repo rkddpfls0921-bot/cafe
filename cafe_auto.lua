@@ -303,9 +303,15 @@ local function doSteam(title, station)
     end
 end
 
+local function syrupCount(title)
+    if title:find("바닐라") then return 2 end
+    if title:find("카라멜") or title:find("캬라멜") then return 3 end
+    return 12 -- 모르는 시럽: 단계가 끝날 때까지
+end
+
 local function doSyrup(title)
-    local t, n = os.clock(), 0
-    while sameStage(title) and os.clock() - t < 8 and n < 12 do
+    local t, n, need = os.clock(), 0, syrupCount(title)
+    while sameStage(title) and os.clock() - t < 8 and n < need do
         local play = workspace:FindFirstChild("PartTimeCafePlay")
         local target = play and (play:FindFirstChild("Body", true) or play:FindFirstChildWhichIsA("BasePart", true))
         local x, y = screenPos(target)
