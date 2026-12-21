@@ -267,7 +267,7 @@ local function waitFor(cond, timeout)
     while os.clock() - t < timeout do
         if not (enabled and running) then return false end
         if cond() then return true end
-        task.wait(0.05)
+        task.wait(0.03)
     end
     return false
 end
@@ -316,59 +316,79 @@ end
 ---------------------------------------------------------------
 local function sameStage(title) return enabled and running and stageTitle() == title end
 
+-- 미니게임 제목이 뜬 뒤 컵(Fill)과 초록 줄이 실제로 나타날 때까지 기다림
+local function playReady(needZone)
+    return waitFor(function()
+        local play = workspace:FindFirstChild("PartTimeCafePlay")
+        local fill = play and play:FindFirstChild("Fill")
+        if not fill then return false end
+        if needZone then return play:FindFirstChild("ZoneLine") ~= nil end
+        return true
+    end, 3)
+end
+
 local function doGrinder(title, station)
-    local x, y = screenPos(station)
-    if not x then lastInfo = "그라인더가 화면에 안 보임" task.wait(0.5) return end
+    if not playReady(true) then lastInfo = "그라인더: 컵이 안 나타남" return false end
     local order = ALLOW_MOUSE and { 2, 3 } or { 2 }
-    for _, m in ipairs(order) do
-        if not sameStage(title) then return end
-        pressAt(m, x, y)
-        lastInfo = "그라인더: " .. METHODS[m] .. " 누르는 중"
-        if growing(0.6) then
-            good.grinder = m
-            local t = os.clock()
-            while sameStage(title) and os.clock() - t < 8 do
-                if reached() then break end
-                RunService.RenderStepped:Wait()
+    local t0 = os.clock()
+    while sameStage(title) and os.clock() - t0 < 4 do
+        for _, m in ipairs(order) do
+            local x, y = screenPos(station)
+            if not x then lastInfo = "그라인더가 화면에 안 보임" task.wait(0.2) break end
+            pressAt(m, x, y)
+            lastInfo = "그라인더: " .. METHODS[m] .. " 누르는 중"
+            if growing(0.35) then
+                good.grinder = m
+                local t = os.clock()
+                while sameStage(title) and os.clock() - t < 8 do
+                    if reached() then break end
+                    RunService.RenderStepped:Wait()
+                end
+                releaseAt(m, x, y)
+                lastInfo = "그라인더: 성공"
+                return true
             end
-            releaseAt(m, x, y)
-            lastInfo = "그라인더: " .. METHODS[m] .. " 성공"
-            return
+            releaseAt(m, x, y) -- 아직 준비 전이면 떼고 바로 다시
+            task.wait(0.1)
         end
-        releaseAt(m, x, y)
-        task.wait(0.3)
     end
-    good.grinder = nil
     lastInfo = "그라인더: 누르기가 안 먹힘"
+    return false
 end
 
 local function doEspresso(title, station)
-    -- 알고 있는 방식으로 바로 추출 시작
-    clickWith(good.espresso or 2, station)
-    if not growing(0.5) then
-        if not smartClick("espresso", station, function() return growing(0.8) end) then
-            lastInfo = "에스프레소: 시작이 안 먹힘"
-            return
+    if not playReady(true) then lastInfo = "에스프레소: 컵이 안 나타남" return false end
+    local started = growing(0.15)
+    local t0, tries = os.clock(), 0
+    while not started and sameStage(title) and os.clock() - t0 < 4 do
+        tries += 1
+        if tries <= 2 then
+            clickWith(good.espresso or 2, station)
+            started = growing(0.35)
+        else
+            started = smartClick("espresso", station, function() return growing(0.35) end)
         end
     end
+    if not started then lastInfo = "에스프레소: 시작이 안 먹힘" return false end
     local t = os.clock()
     while sameStage(title) and os.clock() - t < 10 do
         if reached() then
             clickWith(good.espresso or 2, station) -- 멈추기
-            -- 안 멈췄으면(계속 차오르면) 다른 방식으로
             if sameStage(title) and growing(0.25) then
                 smartClick("espresso", station, function()
                     return not sameStage(title) or not growing(0.25)
                 end)
             end
-            return
+            return true
         end
         RunService.RenderStepped:Wait()
     end
+    return true
 end
 
 -- 우유 스팀: 확인 없이 바로 연타. 터치와 마우스를 번갈아 넣어서 횟수를 늘림
 local function doSteam(title, station)
+    if not playReady(false) then lastInfo = "스팀: 컵이 안 나타남" return false end
     local t, n = os.clock(), 0
     lastInfo = "스팀: 연타 중"
     while sameStage(title) and os.clock() - t < 15 do
@@ -387,6 +407,7 @@ local function doSteam(title, station)
         end
     end
     lastInfo = "스팀: " .. n .. "번 누름"
+    return true
 end
 
 local function syrupCount(title)
@@ -409,33 +430,36 @@ local function pumpFast(station)
 end
 
 local function doSyrup(title, station)
+    if not playReady(false) then lastInfo = "시럽: 컵이 안 나타남" return false end
     local need = syrupCount(title)
     -- 첫 펌핑: 먹히는 방식 확인
-    if not pumpVerified(station) then lastInfo = "시럽: 펌핑이 안 먹힘" return end
+    if not pumpVerified(station) then lastInfo = "시럽: 펌핑이 안 먹힘" return false end
     -- 나머지: 확인 없이 바로
     for _ = 2, need do
-        if not sameStage(title) then return end
+        if not sameStage(title) then return true end
         task.wait(SYRUP_GAP)
         pumpFast(station)
     end
     -- 하나가 빠져서 안 끝났으면 확인하면서 하나씩 더
     local t = os.clock()
     while os.clock() - t < 5 do
-        if waitFor(function() return not sameStage(title) end, 0.6) then return end
-        if not sameStage(title) then return end
+        if waitFor(function() return not sameStage(title) end, 0.6) then return true end
+        if not sameStage(title) then return true end
         pumpVerified(station)
     end
+    return true
 end
 
 local function playStage(title)
     local station = stationFor(title)
     if title:find("시럽") then return doSyrup(title, station) end
-    if not station then lastInfo = "모르는 단계: " .. title task.wait(0.5) return end
+    if not station then lastInfo = "모르는 단계: " .. title task.wait(0.5) return false end
     if title:find("그라인더") or title:find("원두") then return doGrinder(title, station) end
     if title:find("에스프레소") or title:find("샷") then return doEspresso(title, station) end
     if title:find("스팀") or title:find("우유") then return doSteam(title, station) end
     lastInfo = "모르는 단계: " .. title
     task.wait(0.5)
+    return false
 end
 
 ---------------------------------------------------------------
@@ -449,16 +473,23 @@ task.spawn(function()
             continue
         end
         local title = stageTitle()
-        if title and title ~= "" then
+        if title == "" then
+            task.wait(0.03) -- 미니게임 창은 떴는데 제목이 아직
+        elseif title then
             setStatus("미니게임: " .. title)
             local ps = os.clock()
-            local ok, err = pcall(playStage, title)
-            if not ok then lastInfo = "오류: " .. tostring(err) end
+            local ok, res = pcall(playStage, title)
+            if not ok then lastInfo = "오류: " .. tostring(res) end
             releaseHeld()
-            setStatus("미니게임 끝: " .. title)
-            local t = os.clock()
-            while running and stageTitle() == title and os.clock() - t < 5 do task.wait(0.05) end
-            lastStation, lastEnd = stationFor(title), os.clock()
+            if ok and res then
+                setStatus("미니게임 끝: " .. title)
+                local t = os.clock()
+                while running and enabled and stageTitle() == title and os.clock() - t < 5 do task.wait(0.03) end
+                lastStation, lastEnd = stationFor(title), os.clock()
+            else
+                setStatus("다시 시도: " .. title)
+                task.wait(0.1) -- 실패하면 기다리지 않고 바로 다시
+            end
             if drink then drink.play += os.clock() - ps end
         else
             local step, raw, count, stepN = pendingStep()
