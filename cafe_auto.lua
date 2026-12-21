@@ -19,7 +19,9 @@ local conns = {}
 local CAFE_GUI = "PartTimeCafeGui"
 local TARGET = 0.45     -- 초록 구간 안 목표 지점 (0 = 아래 줄, 1 = 위 줄). 넘치면 낮추고, 모자라면 높이기
 local TAP_GAP = 0.02    -- 우유 스팀 연타 사이 쉬는 시간 (초). 누락되면 조금 늘리기
-local STEAM_METHODS = { 2, 3 } -- 스팀 연타에 쓸 방식: 2 터치, 3 마우스
+-- 마우스 입력은 패드에서 캐릭터 조작을 막아서 기본으로 끔. 필요하면 true
+local ALLOW_MOUSE = false
+local STEAM_METHODS = ALLOW_MOUSE and { 2, 3 } or { 2 } -- 스팀 연타: 2 터치, 3 마우스
 local SYRUP_GAP = 0.35  -- 시럽 펌핑 간격 (초)
 local TOUCH_ID = 7      -- 가짜 터치 번호
 
@@ -268,7 +270,7 @@ end
 
 -- 반응한 방식을 기억해 두고 먼저 쓰기. verify가 true를 돌려주면 성공
 local function smartClick(kind, obj, verify, methods)
-    methods = methods or { 1, 2, 3, 4 }
+    methods = methods or (ALLOW_MOUSE and { 1, 2, 3, 4 } or { 1, 2, 4 })
     local order = {}
     if good[kind] then table.insert(order, good[kind]) end
     for _, m in ipairs(methods) do
@@ -313,7 +315,7 @@ local function sameStage(title) return enabled and running and stageTitle() == t
 local function doGrinder(title, station)
     local x, y = screenPos(station)
     if not x then lastInfo = "그라인더가 화면에 안 보임" task.wait(0.5) return end
-    local order = good.grinder and { good.grinder, good.grinder == 2 and 3 or 2 } or { 2, 3 }
+    local order = ALLOW_MOUSE and { 2, 3 } or { 2 }
     for _, m in ipairs(order) do
         if not sameStage(title) then return end
         pressAt(m, x, y)
@@ -387,7 +389,7 @@ local function doSyrup(title, station)
     local need, n = syrupCount(title), 0
     local t = os.clock()
     while sameStage(title) and n < need and os.clock() - t < 10 do
-        local ok = smartClick("syrup", cupObj(), function() return growing(0.6) end, { 2, 3 })
+        local ok = smartClick("syrup", cupObj(), function() return growing(0.6) end, ALLOW_MOUSE and { 2, 3 } or { 2 })
         if not ok and station then
             ok = smartClick("syrupStation", station, function() return growing(0.6) end)
         end
