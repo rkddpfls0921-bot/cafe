@@ -20,9 +20,14 @@ local conns = {}
 local CAFE_GUI = "PartTimeCafeGui"
 local TARGET = 0.3      -- 초록 구간 안 목표 지점 (0 = 아래 줄, 1 = 위 줄). 낮을수록 빨리 끝남. 모자라서 실패하면 높이기
 local TAP_GAP = 0.02    -- 우유 스팀 연타 사이 쉬는 시간 (초). 누락되면 조금 늘리기
--- 마우스 입력은 패드에서 캐릭터 조작을 막아서 기본으로 끔. 필요하면 true
-local ALLOW_MOUSE = false
-local STEAM_METHODS = ALLOW_MOUSE and { 2, 3 } or { 2 } -- 스팀 연타: 2 터치, 3 마우스
+-- 컴퓨터/패드 구분. 컴퓨터 버전(cafe_auto_pc.lua)은 MC_CafePC = true로 실행함
+-- 컴퓨터: 마우스로 누름 / 패드: 터치로 누름 (패드에서 마우스 입력은 캐릭터 조작을 막음)
+local UIS = game:GetService("UserInputService")
+local PC = env.MC_CafePC
+if PC == nil then PC = UIS.KeyboardEnabled and not UIS.TouchEnabled end
+local ALLOW_MOUSE = PC
+local TAP = PC and 3 or 2 -- 기본 누르기 방식: 2 터치, 3 마우스
+local STEAM_METHODS = { TAP } -- 스팀 연타 방식
 local SYRUP_GAP = 0.1   -- 시럽 펌핑 간격 (초). 펌핑이 빠지면 늘리기
 local TOUCH_ID = 7      -- 가짜 터치 번호
 local REAPPLY = true    -- 알바가 끝나면 휴대폰으로 카페 5분 알바에 다시 지원
@@ -86,7 +91,7 @@ status.Text = "꺼짐"
 local METHODS = { "신호", "터치", "마우스", "fireclickdetector" }
 -- [동작 종류] = 반응한 입력 방식 번호 (1 신호, 2 터치, 3 마우스, 4 fireclickdetector)
 -- 확인된 값으로 미리 채워 둠. 안 먹히면 자동으로 다른 방식을 찾음
-local good = { start = 1, espresso = 2, grinder = 2 }
+local good = { start = 1, espresso = TAP, grinder = TAP }
 local failCount = {}
 local lastInfo = ""
 
@@ -216,7 +221,10 @@ local function pressAt(m, x, y)
     if m == 2 then
         pcall(function() VIM:SendTouchEvent(TOUCH_ID, 0, x, y) end)
     else
-        pcall(function() VIM:SendMouseButtonEvent(x, y, 0, true, game, 0) end)
+        pcall(function()
+            VIM:SendMouseMoveEvent(x, y, game) -- 커서를 먼저 옮겨야 클릭 감지가 됨
+            VIM:SendMouseButtonEvent(x, y, 0, true, game, 0)
+        end)
     end
     held = { m, x, y }
 end
@@ -284,7 +292,7 @@ end
 
 -- 반응한 방식을 기억해 두고 먼저 쓰기. verify가 true를 돌려주면 성공
 local function smartClick(kind, obj, verify, methods)
-    methods = methods or (ALLOW_MOUSE and { 1, 2, 3, 4 } or { 1, 2, 4 })
+    methods = methods or (PC and { 1, 3, 2, 4 } or { 1, 2, 4 })
     local order = {}
     if good[kind] then table.insert(order, good[kind]) end
     for _, m in ipairs(methods) do
@@ -339,7 +347,7 @@ end
 
 local function doGrinder(title, station)
     if not playReady(true) then lastInfo = "그라인더: 컵이 안 나타남" return false end
-    local order = ALLOW_MOUSE and { 2, 3 } or { 2 }
+    local order = PC and { 3, 2 } or { 2 }
     local t0 = os.clock()
     while sameStage(title) and os.clock() - t0 < 4 do
         for _, m in ipairs(order) do
@@ -373,7 +381,7 @@ local function doEspresso(title, station)
     while not started and sameStage(title) and os.clock() - t0 < 4 do
         tries += 1
         if tries <= 2 then
-            clickWith(good.espresso or 2, station)
+            clickWith(good.espresso or TAP, station)
             started = growing(0.35)
         else
             started = smartClick("espresso", station, function() return growing(0.35) end)
@@ -383,7 +391,7 @@ local function doEspresso(title, station)
     local t = os.clock()
     while sameStage(title) and os.clock() - t < 10 do
         if reached() then
-            clickWith(good.espresso or 2, station) -- 멈추기
+            clickWith(good.espresso or TAP, station) -- 멈추기
             if sameStage(title) and growing(0.25) then
                 smartClick("espresso", station, function()
                     return not sameStage(title) or not growing(0.25)
@@ -427,7 +435,7 @@ local function syrupCount(title)
 end
 
 local function pumpVerified(station)
-    local ok = smartClick("syrup", cupObj(), function() return growing(0.6) end, ALLOW_MOUSE and { 2, 3 } or { 2 })
+    local ok = smartClick("syrup", cupObj(), function() return growing(0.6) end, PC and { 3, 2 } or { 2 })
     if not ok and station then
         ok = smartClick("syrupStation", station, function() return growing(0.6) end)
     end
@@ -436,7 +444,7 @@ end
 
 local function pumpFast(station)
     if good.syrupStation then return clickWith(good.syrupStation, station) end
-    return clickWith(good.syrup or 2, cupObj())
+    return clickWith(good.syrup or TAP, cupObj())
 end
 
 local function doSyrup(title, station)
@@ -524,7 +532,7 @@ local function pressGui(b, verify)
         function()
             if not isShown(b) then return false end
             local x, y = guiCenter(b)
-            tapAt(2, x, y)
+            tapAt(TAP, x, y)
             return true
         end,
         function() return firesignal and pcall(firesignal, b.MouseButton1Down) end,
@@ -823,4 +831,4 @@ end
 
 table.insert(conns, closeBtn.Activated:Connect(function() env.MC_CafeAuto_Cleanup() end))
 
-print("[카페 자동 v2] 창 열림")
+print("[카페 자동 v2] 창 열림 · " .. (PC and "컴퓨터" or "패드/모바일") .. " 모드")
