@@ -22,7 +22,7 @@ local TAP_GAP = 0.02    -- 우유 스팀 연타 사이 쉬는 시간 (초). 누�
 -- 마우스 입력은 패드에서 캐릭터 조작을 막아서 기본으로 끔. 필요하면 true
 local ALLOW_MOUSE = false
 local STEAM_METHODS = ALLOW_MOUSE and { 2, 3 } or { 2 } -- 스팀 연타: 2 터치, 3 마우스
-local SYRUP_GAP = 0.15  -- 시럽 펌핑 간격 (초). 펌핑이 빠지면 늘리기
+local SYRUP_GAP = 0.1   -- 시럽 펌핑 간격 (초). 펌핑이 빠지면 늘리기
 local TOUCH_ID = 7      -- 가짜 터치 번호
 
 ---------------------------------------------------------------
@@ -432,20 +432,19 @@ end
 local function doSyrup(title, station)
     if not playReady(false) then lastInfo = "시럽: 컵이 안 나타남" return false end
     local need = syrupCount(title)
-    -- 첫 펌핑: 먹히는 방식 확인
-    if not pumpVerified(station) then lastInfo = "시럽: 펌핑이 안 먹힘" return false end
-    -- 나머지: 확인 없이 바로
-    for _ = 2, need do
+    -- 확인 없이 정해진 횟수만큼 바로 펌핑
+    for i = 1, need do
         if not sameStage(title) then return true end
-        task.wait(SYRUP_GAP)
         pumpFast(station)
+        if i < need then task.wait(SYRUP_GAP) end
     end
-    -- 하나가 빠져서 안 끝났으면 확인하면서 하나씩 더
+    lastInfo = "시럽: " .. need .. "번 펌핑"
+    -- 빠진 펌핑이 있어서 안 끝났으면 확인하면서 하나씩 더
     local t = os.clock()
     while os.clock() - t < 5 do
-        if waitFor(function() return not sameStage(title) end, 0.6) then return true end
+        if waitFor(function() return not sameStage(title) end, 0.4) then return true end
         if not sameStage(title) then return true end
-        pumpVerified(station)
+        if not pumpVerified(station) then lastInfo = "시럽: 펌핑이 안 먹힘" return false end
     end
     return true
 end
