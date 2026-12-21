@@ -71,7 +71,9 @@ status.TextYAlignment = Enum.TextYAlignment.Top
 status.Text = "꺼짐"
 
 local METHODS = { "신호", "터치", "마우스", "fireclickdetector" }
-local good = {} -- [동작 종류] = 반응한 입력 방식 번호
+-- [동작 종류] = 반응한 입력 방식 번호 (1 신호, 2 터치, 3 마우스, 4 fireclickdetector)
+-- 확인된 값으로 미리 채워 둠. 안 먹히면 자동으로 다른 방식을 찾음
+local good = { start = 1, espresso = 2, grinder = 2, steam = 3 }
 local failCount = {}
 local lastInfo = ""
 
