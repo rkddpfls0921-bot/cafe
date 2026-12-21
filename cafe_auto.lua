@@ -632,13 +632,20 @@ local function reapply()
         local pp = pages:FindFirstChild("PartTime")
         return pp and pp.Visible and pp
     end
-    if not ptPage() then
-        local home = pages:FindFirstChild("Home")
-        local app = home and home:FindFirstChild("PartTimeApp")
+    -- 휴대폰은 켜면 홈 화면부터 나옴. 알바 페이지가 '보임'으로 남아 있을 수 있어서
+    -- 홈 화면이 떠 있으면 항상 알바 앱을 누름
+    local home = pages:FindFirstChild("Home")
+    local app = home and home:FindFirstChild("PartTimeApp", true)
+    waitFor(function() return home and isShown(home) end, 0.5) -- 홈 화면이 뜰 때까지 잠깐
+    if home and isShown(home) then
         if not app then return false, "알바 앱을 못 찾음" end
-        if not pressGui(app, function() return waitFor(function() return ptPage() ~= nil end, 1.5) end) then
+        if not pressGui(app, function()
+            return waitFor(function() return not isShown(home) and ptPage() ~= nil end, 1.5)
+        end) then
             return false, "알바 앱이 안 열림"
         end
+    elseif not ptPage() then
+        return false, "휴대폰 화면을 못 읽음"
     end
     task.wait(0.2) -- 목록이 채워질 시간
 
