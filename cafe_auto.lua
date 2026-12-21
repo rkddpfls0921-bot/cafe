@@ -690,7 +690,7 @@ local function reapply()
         -- 원래 보던 방향으로 몸 돌리기
         local c = p.Character
         local r = c and c:FindFirstChild("HumanoidRootPart")
-        if r and homeLook then
+        if r and homeLook and homeLook.Magnitude > 0.01 then
             r.CFrame = CFrame.lookAt(r.Position, r.Position + homeLook)
         end
     end
