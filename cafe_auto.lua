@@ -18,7 +18,8 @@ local conns = {}
 
 local CAFE_GUI = "PartTimeCafeGui"
 local TARGET = 0.45     -- 초록 구간 안 목표 지점 (0 = 아래 줄, 1 = 위 줄). 넘치면 낮추고, 모자라면 높이기
-local TAP_GAP = 0.15    -- 우유 스팀 연타 간격 (초)
+local TAP_GAP = 0.02    -- 우유 스팀 연타 사이 쉬는 시간 (초). 누락되면 조금 늘리기
+local STEAM_METHODS = { 2, 3 } -- 스팀 연타에 쓸 방식: 2 터치, 3 마우스
 local SYRUP_GAP = 0.35  -- 시럽 펌핑 간격 (초)
 local TOUCH_ID = 7      -- 가짜 터치 번호
 
@@ -73,7 +74,7 @@ status.Text = "꺼짐"
 local METHODS = { "신호", "터치", "마우스", "fireclickdetector" }
 -- [동작 종류] = 반응한 입력 방식 번호 (1 신호, 2 터치, 3 마우스, 4 fireclickdetector)
 -- 확인된 값으로 미리 채워 둠. 안 먹히면 자동으로 다른 방식을 찾음
-local good = { start = 1, espresso = 2, grinder = 2, steam = 3 }
+local good = { start = 1, espresso = 2, grinder = 2 }
 local failCount = {}
 local lastInfo = ""
 
@@ -354,23 +355,26 @@ local function doEspresso(title, station)
     end
 end
 
+-- 우유 스팀: 확인 없이 바로 연타. 터치와 마우스를 번갈아 넣어서 횟수를 늘림
 local function doSteam(title, station)
-    if not smartClick("steam", station, function() return growing(0.6) end) then
-        lastInfo = "스팀: 연타가 안 먹힘"
-        return
-    end
-    local t, lastGrow, lastLv = os.clock(), os.clock(), level()
+    local t, n = os.clock(), 0
+    lastInfo = "스팀: 연타 중"
     while sameStage(title) and os.clock() - t < 15 do
-        clickWith(good.steam or 1, station)
-        task.wait(TAP_GAP)
-        local lv = level()
-        if lv > lastLv + 0.001 then lastGrow, lastLv = os.clock(), lv end
-        if os.clock() - lastGrow > 1.5 then
-            -- 안 차오르면 다른 방식으로 다시 찾기
-            lastGrow = os.clock()
-            smartClick("steam", station, function() return growing(0.6) end)
+        local x, y = screenPos(station)
+        if not x then
+            lastInfo = "스팀 노즐이 화면에 안 보임"
+            task.wait(0.2)
+        else
+            for _, m in ipairs(STEAM_METHODS) do
+                pressAt(m, x, y)
+                task.wait()
+                releaseAt(m, x, y)
+                n += 1
+            end
+            task.wait(TAP_GAP)
         end
     end
+    lastInfo = "스팀: " .. n .. "번 누름"
 end
 
 local function syrupCount(title)
