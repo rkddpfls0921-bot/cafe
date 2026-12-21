@@ -547,10 +547,23 @@ local function phoneParts()
     return btn, root, pages
 end
 
+-- 휴대폰이 실제로 화면에 떠 있는지 (꺼지거나 화면 밖으로 내려가면 false)
+local function phoneOpen()
+    local _, root = phoneParts()
+    if not (root and isShown(root)) then return false end
+    local win = root:FindFirstChild("PhoneWindow") or root
+    local cam = workspace.CurrentCamera
+    local vh = cam and cam.ViewportSize.Y or 9999
+    local top, bottom = win.AbsolutePosition.Y, win.AbsolutePosition.Y + win.AbsoluteSize.Y
+    return bottom > 0 and top < vh
+end
+
 local function closePhone()
-    local btn, root = phoneParts()
-    if btn and root and root.Visible then
-        pressGui(btn, function() return waitFor(function() return not root.Visible end, 0.8) end)
+    -- 지원하기를 누르면 저절로 닫힐 수 있으니 먼저 잠깐 기다려 봄
+    if not phoneOpen() or waitFor(function() return not phoneOpen() end, 0.8) then return end
+    local btn = phoneParts()
+    if btn then
+        pressGui(btn, function() return waitFor(function() return not phoneOpen() end, 0.8) end)
     end
 end
 
