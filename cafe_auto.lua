@@ -157,6 +157,8 @@ local function stationFor(text)
     if text:find("샷") or text:find("에스프레소") then return st:FindFirstChild("Espresso") end
     if text:find("우유") or text:find("스팀") then return st:FindFirstChild("Steam") end
     if text:find("시럽") then
+        if text:find("바닐라") then return st:FindFirstChild("SyrupA") end
+        if text:find("카라멜") or text:find("캬라멜") then return st:FindFirstChild("SyrupB") end
         local flavor = flavorOf(text)
         local known = flavor and syrupMap[flavor]
         if known and known.Parent then return known end
