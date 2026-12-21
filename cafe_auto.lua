@@ -17,12 +17,12 @@ local parent = (gethui and gethui()) or pg
 local conns = {}
 
 local CAFE_GUI = "PartTimeCafeGui"
-local TARGET = 0.45     -- 초록 구간 안 목표 지점 (0 = 아래 줄, 1 = 위 줄). 넘치면 낮추고, 모자라면 높이기
+local TARGET = 0.3      -- 초록 구간 안 목표 지점 (0 = 아래 줄, 1 = 위 줄). 낮을수록 빨리 끝남. 모자라서 실패하면 높이기
 local TAP_GAP = 0.02    -- 우유 스팀 연타 사이 쉬는 시간 (초). 누락되면 조금 늘리기
 -- 마우스 입력은 패드에서 캐릭터 조작을 막아서 기본으로 끔. 필요하면 true
 local ALLOW_MOUSE = false
 local STEAM_METHODS = ALLOW_MOUSE and { 2, 3 } or { 2 } -- 스팀 연타: 2 터치, 3 마우스
-local SYRUP_GAP = 0.35  -- 시럽 펌핑 간격 (초)
+local SYRUP_GAP = 0.15  -- 시럽 펌핑 간격 (초). 펌핑이 빠지면 늘리기
 local TOUCH_ID = 7      -- 가짜 터치 번호
 
 ---------------------------------------------------------------
@@ -80,11 +80,15 @@ local good = { start = 1, espresso = 2, grinder = 2 }
 local failCount = {}
 local lastInfo = ""
 
+local lastSummary = ""
+local drink -- 지금 만드는 잔 시간 기록
+
 local function setStatus(s)
     local m = {}
     for k, v in pairs(good) do table.insert(m, k .. "=" .. METHODS[v]) end
     status.Text = s .. (lastInfo ~= "" and ("\n" .. lastInfo) or "")
         .. (#m > 0 and ("\n입력: " .. table.concat(m, ", ")) or "")
+        .. (lastSummary ~= "" and ("\n" .. lastSummary) or "")
 end
 
 ---------------------------------------------------------------
@@ -128,7 +132,7 @@ local function pendingStep()
     end
     table.sort(steps, function(a, b) return a.n < b.n end)
     for _, s in ipairs(steps) do
-        if not s.done then return s.text, raw, #steps end
+        if not s.done then return s.text, raw, #steps, s.n end
     end
     return nil, raw, #steps
 end
@@ -339,8 +343,10 @@ local function doGrinder(title, station)
 end
 
 local function doEspresso(title, station)
-    if not growing(0.4) then
-        if not smartClick("espresso", station, function() return growing(1.0) end) then
+    -- 알고 있는 방식으로 바로 추출 시작
+    clickWith(good.espresso or 2, station)
+    if not growing(0.5) then
+        if not smartClick("espresso", station, function() return growing(0.8) end) then
             lastInfo = "에스프레소: 시작이 안 먹힘"
             return
         end
@@ -348,9 +354,13 @@ local function doEspresso(title, station)
     local t = os.clock()
     while sameStage(title) and os.clock() - t < 10 do
         if reached() then
-            smartClick("espresso", station, function()
-                return not sameStage(title) or not growing(0.3)
-            end)
+            clickWith(good.espresso or 2, station) -- 멈추기
+            -- 안 멈췄으면(계속 차오르면) 다른 방식으로
+            if sameStage(title) and growing(0.25) then
+                smartClick("espresso", station, function()
+                    return not sameStage(title) or not growing(0.25)
+                end)
+            end
             return
         end
         RunService.RenderStepped:Wait()
@@ -385,17 +395,39 @@ local function syrupCount(title)
     return 12
 end
 
+local function pumpVerified(station)
+    local ok = smartClick("syrup", cupObj(), function() return growing(0.6) end, ALLOW_MOUSE and { 2, 3 } or { 2 })
+    if not ok and station then
+        ok = smartClick("syrupStation", station, function() return growing(0.6) end)
+    end
+    return ok
+end
+
+local function pumpFast(station)
+    if good.syrupStation then return clickWith(good.syrupStation, station) end
+    return clickWith(good.syrup or 2, cupObj())
+end
+
 local function doSyrup(title, station)
-    local need, n = syrupCount(title), 0
-    local t = os.clock()
-    while sameStage(title) and n < need and os.clock() - t < 10 do
-        local ok = smartClick("syrup", cupObj(), function() return growing(0.6) end, ALLOW_MOUSE and { 2, 3 } or { 2 })
-        if not ok and station then
-            ok = smartClick("syrupStation", station, function() return growing(0.6) end)
-        end
-        if not ok then lastInfo = "시럽: 펌핑이 안 먹힘" return end
-        n += 1
+    local need = syrupCount(title)
+    -- 첫 펌핑: 먹히는 방식 확인
+    if not pumpVerified(station) then lastInfo = "시럽: 펌핑이 안 먹힘" return end
+    -- 나머지: 확인 없이 바로
+    for _ = 2, need do
+        if not sameStage(title) then return end
         task.wait(SYRUP_GAP)
+        pumpFast(station)
+    end
+    -- 하나가 빠져서 안 끝났으면 확인하면서 하나씩 더
+    local t = os.clock()
+    while os.clock() - t < 5 do
+        if not waitFor(function() return sameStage(title) end, 0) then return end
+        if not waitFor(function() return not sameStage(title) end, 0.6) then
+            if not sameStage(title) then return end
+            pumpVerified(station)
+        else
+            return
+        end
     end
 end
 
@@ -423,6 +455,7 @@ task.spawn(function()
         local title = stageTitle()
         if title and title ~= "" then
             setStatus("미니게임: " .. title)
+            local ps = os.clock()
             local ok, err = pcall(playStage, title)
             if not ok then lastInfo = "오류: " .. tostring(err) end
             releaseHeld()
@@ -430,8 +463,9 @@ task.spawn(function()
             local t = os.clock()
             while running and stageTitle() == title and os.clock() - t < 5 do task.wait(0.05) end
             lastStation, lastEnd = stationFor(title), os.clock()
+            if drink then drink.play += os.clock() - ps end
         else
-            local step, raw, count = pendingStep()
+            local step, raw, count, stepN = pendingStep()
             local station, why
             if step then station, why = stationFor(step) end
             if not step then
@@ -445,6 +479,13 @@ task.spawn(function()
                 task.wait(0.05)
             else
                 setStatus("미니게임 시작: " .. step)
+                if stepN == 1 or not drink then
+                    if drink then
+                        lastSummary = string.format("지난 잔 %.1f초 (미니게임 %.1f / 그 외 %.1f)",
+                            os.clock() - drink.t0, drink.play, os.clock() - drink.t0 - drink.play)
+                    end
+                    drink = { t0 = os.clock(), play = 0 }
+                end
                 local wait = good.start and 0.8 or 1.2
                 local ok = smartClick("start", station, function()
                     return waitFor(function() return stageTitle() ~= nil end, wait)
