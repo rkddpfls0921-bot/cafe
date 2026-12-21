@@ -664,15 +664,13 @@ local function reapply()
         return false, "지원하기가 안 먹힘"
     end
 
-    -- 4. 휴대폰 닫고 화살표 위치로 이동
-    closePhone()
+    -- 4. 화살표 위치로 이동 (지원하면 휴대폰은 저절로 닫힘)
     local target = workspace:FindFirstChild("PartTimeStartTarget")
     if target and not jobActive() then
         setStatus("다시 지원: 화살표 위치로 이동 중")
         walkTo(target.Position, jobActive, 15)
     end
     if not waitFor(jobActive, 3) then return false, "도착했는데 알바가 시작 안 됨" end
-    closePhone()
 
     -- 5. 일하던 자리로 돌아가기
     if homePos then
