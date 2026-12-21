@@ -421,13 +421,9 @@ local function doSyrup(title, station)
     -- 하나가 빠져서 안 끝났으면 확인하면서 하나씩 더
     local t = os.clock()
     while os.clock() - t < 5 do
-        if not waitFor(function() return sameStage(title) end, 0) then return end
-        if not waitFor(function() return not sameStage(title) end, 0.6) then
-            if not sameStage(title) then return end
-            pumpVerified(station)
-        else
-            return
-        end
+        if waitFor(function() return not sameStage(title) end, 0.6) then return end
+        if not sameStage(title) then return end
+        pumpVerified(station)
     end
 end
 
