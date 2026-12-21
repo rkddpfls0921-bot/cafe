@@ -1,8 +1,8 @@
--- 카페 알바 자동 (CafeAuto)
+-- 카페 알바 자동 (CafeAuto) v2
 -- 사용법: 카페 기계 근처에 서서 ▶ 자동 켜기
--- 주문 카드의 다음 단계를 보고 기계를 누르고, 미니게임을 대신 합니다.
--- 그라인더/에스프레소: 액체 높이가 초록 구간 안에 들어오면 떼기/누르기
--- 우유 스팀: 끝날 때까지 연타 / 시럽: 컵을 끝날 때까지 탭
+-- 주문 카드의 다음 단계를 읽어 기계를 누르고(미니게임 시작), 미니게임을 대신 합니다.
+-- 입력 방식(신호/터치/마우스/fireclickdetector)을 차례로 시도해서
+-- 실제로 반응한 방식을 기억해 씁니다.
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local VIM = game:GetService("VirtualInputManager")
@@ -11,22 +11,16 @@ while not p do task.wait() p = Players.LocalPlayer end
 
 local env = (getgenv and getgenv()) or {}
 if env.MC_CafeAuto_Cleanup then pcall(env.MC_CafeAuto_Cleanup) end
-env.MC_CafeSyrupMap = env.MC_CafeSyrupMap or {}
-local syrupMap = env.MC_CafeSyrupMap -- [맛 이름] = 시럽 기계 (한 번 배우면 기억)
 
 local pg = p:WaitForChild("PlayerGui")
 local parent = (gethui and gethui()) or pg
 local conns = {}
 
 local CAFE_GUI = "PartTimeCafeGui"
-local TARGET = 0.45     -- 초록 구간 안 목표 지점 (0 = 아래 줄, 1 = 위 줄). 늦으면 낮추고, 이르면 높이기
+local TARGET = 0.45     -- 초록 구간 안 목표 지점 (0 = 아래 줄, 1 = 위 줄). 넘치면 낮추고, 모자라면 높이기
 local TAP_GAP = 0.15    -- 우유 스팀 연타 간격 (초)
-local SYRUP_GAP = 0.3   -- 시럽 탭 간격 (초)
-
-local FLAVOR_EN = {
-    ["카라멜"] = "caramel", ["바닐라"] = "vanilla", ["헤이즐넛"] = "hazelnut",
-    ["초코"] = "choco", ["초콜릿"] = "choco", ["모카"] = "mocha", ["딸기"] = "straw",
-}
+local SYRUP_GAP = 0.35  -- 시럽 펌핑 간격 (초)
+local TOUCH_ID = 7      -- 가짜 터치 번호
 
 ---------------------------------------------------------------
 -- 화면
@@ -38,8 +32,8 @@ gui.DisplayOrder = 100
 gui.Parent = parent
 
 local frame = Instance.new("Frame", gui)
-frame.Size = UDim2.new(0, 240, 0, 120)
-frame.Position = UDim2.new(0, 10, 0, 120)
+frame.Size = UDim2.new(0, 250, 0, 140)
+frame.Position = UDim2.new(0, 10, 0, 110)
 frame.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
 frame.BackgroundTransparency = 0.1
 frame.BorderSizePixel = 0
@@ -61,8 +55,8 @@ local function makeBtn(text, x, w, color)
     return b
 end
 
-local toggleBtn = makeBtn("▶ 자동 켜기", 5, 150, GREEN)
-local closeBtn = makeBtn("✖ 닫기", 160, 75, Color3.fromRGB(90, 40, 40))
+local toggleBtn = makeBtn("▶ 자동 켜기", 5, 160, GREEN)
+local closeBtn = makeBtn("✖ 닫기", 170, 75, Color3.fromRGB(90, 40, 40))
 
 local status = Instance.new("TextLabel", frame)
 status.Size = UDim2.new(1, -10, 1, -45)
@@ -76,16 +70,23 @@ status.TextXAlignment = Enum.TextXAlignment.Left
 status.TextYAlignment = Enum.TextYAlignment.Top
 status.Text = "꺼짐"
 
-local function setStatus(s) status.Text = s end
+local METHODS = { "신호", "터치", "마우스", "fireclickdetector" }
+local good = {} -- [동작 종류] = 반응한 입력 방식 번호
+local lastInfo = ""
+
+local function setStatus(s)
+    local m = {}
+    for k, v in pairs(good) do table.insert(m, k .. "=" .. METHODS[v]) end
+    status.Text = s .. (lastInfo ~= "" and ("\n" .. lastInfo) or "")
+        .. (#m > 0 and ("\n입력: " .. table.concat(m, ", ")) or "")
+end
 
 ---------------------------------------------------------------
 -- 읽기: 단계, 주문 카드, 기계, 액체 높이
 ---------------------------------------------------------------
 local function cafeGui() return pg:FindFirstChild(CAFE_GUI) end
-
 local function clean(s) return (s:gsub("<[^>]+>", "")) end
 
--- 미니게임 단계 제목 ("원두 갈기 · 그라인더"). GameBar가 꺼져 있으면 nil
 local function stageTitle()
     local g = cafeGui()
     local bar = g and g:FindFirstChild("GameBar")
@@ -96,20 +97,24 @@ local function stageTitle()
     return ""
 end
 
--- 주문 카드에서 아직 안 끝난 첫 단계
+local KEYWORDS = { "원두", "그라인더", "샷", "에스프레소", "우유", "스팀", "시럽" }
+local function hasKeyword(s)
+    for _, k in ipairs(KEYWORDS) do if s:find(k) then return true end end
+    return false
+end
+
+-- 주문 카드에서 아직 안 끝난 첫 단계 (+ 읽은 줄 수, 디버그용)
 local function pendingStep()
     local g = cafeGui()
     local root = g and g:FindFirstChild("OrderRoot")
-    local card = root and root:FindFirstChild("OrderCard")
-    if not (card and card.Visible and root.Visible) then return nil end
-    local f = card:FindFirstChild("Frame")
-    if not f then return nil end
-    local steps = {}
-    for _, d in ipairs(f:GetDescendants()) do
-        if d:IsA("TextLabel") and d.Visible then
+    if not root then return nil, 0 end
+    local steps, raw = {}, 0
+    for _, d in ipairs(root:GetDescendants()) do
+        if d:IsA("TextLabel") and d.Text ~= "" then
             for line in clean(d.Text):gmatch("[^\n]+") do
-                local n, rest = line:match("^%s*(%d+)%.%s*(.+)$")
-                if n then
+                raw += 1
+                local n, rest = line:match("^%s*(%d+)%s*[%.%)]%s*(.+)$")
+                if n and rest and hasKeyword(rest) or (n and rest and rest:find("완료")) then
                     table.insert(steps, { n = tonumber(n), text = rest, done = rest:find("완료") ~= nil })
                 end
             end
@@ -117,9 +122,9 @@ local function pendingStep()
     end
     table.sort(steps, function(a, b) return a.n < b.n end)
     for _, s in ipairs(steps) do
-        if not s.done then return s.text end
+        if not s.done then return s.text, raw, #steps end
     end
-    return nil
+    return nil, raw, #steps
 end
 
 local function stations()
@@ -128,49 +133,19 @@ local function stations()
     return cafe and cafe:FindFirstChild("Stations")
 end
 
-local function hasText(inst, word)
-    if not word then return false end
-    local en = FLAVOR_EN[word]
-    local function match(s)
-        s = tostring(s)
-        return s:find(word, 1, true) or (en and s:lower():find(en, 1, true))
-    end
-    if match(inst.Name) then return true end
-    for _, v in pairs(inst:GetAttributes()) do if match(v) then return true end end
-    for _, d in ipairs(inst:GetDescendants()) do
-        if (d:IsA("TextLabel") or d:IsA("TextButton")) and match(d.Text) then return true end
-        if d:IsA("StringValue") and match(d.Value) then return true end
-        for _, v in pairs(d:GetAttributes()) do if match(v) then return true end end
-    end
-    return false
-end
-
-local function flavorOf(text)
-    return text:match("·%s*(%S+)%s*시럽") or text:match("(%S+)%s*시럽")
-end
-
--- 단계 글자 → 기계
 local function stationFor(text)
     local st = stations()
     if not st then return nil, "Stations를 못 찾음" end
     if text:find("원두") or text:find("그라인더") then return st:FindFirstChild("Grinder") end
     if text:find("샷") or text:find("에스프레소") then return st:FindFirstChild("Espresso") end
     if text:find("우유") or text:find("스팀") then return st:FindFirstChild("Steam") end
-    if text:find("시럽") then
-        if text:find("바닐라") then return st:FindFirstChild("SyrupA") end
-        if text:find("카라멜") or text:find("캬라멜") then return st:FindFirstChild("SyrupB") end
-        local flavor = flavorOf(text)
-        local known = flavor and syrupMap[flavor]
-        if known and known.Parent then return known end
-        for _, s in ipairs(st:GetChildren()) do
-            if s.Name:lower():find("syrup") and hasText(s, flavor) then return s end
-        end
-        return nil, (flavor or "?") .. " 시럽 위치 모름\n직접 한 번 눌러 주면 기억해요"
-    end
+    if text:find("바닐라") then return st:FindFirstChild("SyrupA") end
+    if text:find("카라멜") or text:find("캬라멜") then return st:FindFirstChild("SyrupB") end
     return nil, "모르는 단계: " .. text
 end
 
 local function posOf(obj)
+    if not obj then return nil end
     if obj:IsA("BasePart") then return obj.Position end
     if obj:IsA("PVInstance") then return obj:GetPivot().Position end
     local part = obj:FindFirstChildWhichIsA("BasePart", true)
@@ -179,14 +154,13 @@ end
 
 local function screenPos(obj)
     local cam = workspace.CurrentCamera
-    local pos = obj and posOf(obj)
+    local pos = posOf(obj)
     if not (cam and pos) then return nil end
     local v, on = cam:WorldToViewportPoint(pos)
     if not on then return nil end
     return v.X, v.Y
 end
 
--- 컵 속 액체 높이와 초록 구간 (구간이 없으면 lo, hi = nil)
 local function measure()
     local play = workspace:FindFirstChild("PartTimeCafePlay")
     local fill = play and play:FindFirstChild("Fill")
@@ -205,90 +179,166 @@ local function measure()
     return level, lo, hi
 end
 
+local function level() return (measure()) or 0 end
+
+local function cupObj()
+    local play = workspace:FindFirstChild("PartTimeCafePlay")
+    return play and (play:FindFirstChild("Body", true) or play:FindFirstChildWhichIsA("BasePart", true))
+end
+
 ---------------------------------------------------------------
 -- 입력
 ---------------------------------------------------------------
-local held -- 누르고 있는 위치 (정리할 때 떼기)
+local enabled, running = false, true
+local held -- {방식, x, y}
 
-local function press(x, y)
-    VIM:SendMouseButtonEvent(x, y, 0, true, game, 0)
-    held = { x, y }
+local function pressAt(m, x, y)
+    if m == 2 then
+        pcall(function() VIM:SendTouchEvent(TOUCH_ID, 0, x, y) end)
+    else
+        pcall(function() VIM:SendMouseButtonEvent(x, y, 0, true, game, 0) end)
+    end
+    held = { m, x, y }
 end
-local function release(x, y)
-    VIM:SendMouseButtonEvent(x, y, 0, false, game, 0)
+
+local function releaseAt(m, x, y)
+    if m == 2 then
+        pcall(function() VIM:SendTouchEvent(TOUCH_ID, 2, x, y) end)
+    else
+        pcall(function() VIM:SendMouseButtonEvent(x, y, 0, false, game, 0) end)
+    end
     held = nil
 end
-local function tap(x, y)
-    press(x, y)
-    task.wait(0.03)
-    release(x, y)
+
+local function releaseHeld()
+    if held then releaseAt(held[1], held[2], held[3]) end
 end
 
-local lastSyrup -- 마지막으로 누른 시럽 기계 (맛 배우기용)
+local function tapAt(m, x, y)
+    pressAt(m, x, y)
+    task.wait(0.04)
+    releaseAt(m, x, y)
+end
 
-local function clickStation(station)
-    if station.Name:lower():find("syrup") then lastSyrup = station end
-    local cd = station:FindFirstChildWhichIsA("ClickDetector", true)
-    if cd and fireclickdetector and pcall(fireclickdetector, cd) then return true end
-    local x, y = screenPos(station)
-    if x then tap(x, y) return true end
+-- 클라이언트 쪽 MouseClick 연결을 직접 실행
+local function fireClientClick(cd)
+    if firesignal and pcall(firesignal, cd.MouseClick, p) then return true end
+    if not getconnections then return false end
+    local ok, list = pcall(getconnections, cd.MouseClick)
+    if not ok or type(list) ~= "table" or #list == 0 then return false end
+    for _, c in ipairs(list) do
+        local okf, f = pcall(function() return c.Function end)
+        if okf and type(f) == "function" then
+            task.spawn(f, p)
+        else
+            pcall(function() c:Fire(p) end)
+        end
+    end
+    return true
+end
+
+-- 방식 m으로 대상 한 번 누르기
+local function clickWith(m, obj)
+    if m == 1 or m == 4 then
+        local cd = obj and obj:FindFirstChildWhichIsA("ClickDetector", true)
+        if not cd then return false end
+        if m == 1 then return fireClientClick(cd) end
+        if not fireclickdetector then return false end
+        return (pcall(fireclickdetector, cd))
+    end
+    local x, y = screenPos(obj)
+    if not x then return false end
+    tapAt(m, x, y)
+    return true
+end
+
+local function waitFor(cond, timeout)
+    local t = os.clock()
+    while os.clock() - t < timeout do
+        if not (enabled and running) then return false end
+        if cond() then return true end
+        task.wait(0.05)
+    end
     return false
 end
 
--- 사용자가 시럽을 직접 눌렀을 때도 기억
-local function watchSyrups()
-    local st = stations()
-    if not st then return end
-    for _, s in ipairs(st:GetChildren()) do
-        if s.Name:lower():find("syrup") then
-            local cd = s:FindFirstChildWhichIsA("ClickDetector", true)
-            if cd then
-                table.insert(conns, cd.MouseClick:Connect(function() lastSyrup = s end))
+-- 반응한 방식을 기억해 두고 먼저 쓰기. verify가 true를 돌려주면 성공
+local function smartClick(kind, obj, verify, methods)
+    methods = methods or { 1, 2, 3, 4 }
+    local order = {}
+    if good[kind] then table.insert(order, good[kind]) end
+    for _, m in ipairs(methods) do
+        if m ~= good[kind] then table.insert(order, m) end
+    end
+    for _, m in ipairs(order) do
+        if not (enabled and running) then return false end
+        if clickWith(m, obj) then
+            lastInfo = kind .. ": " .. METHODS[m] .. " 시도"
+            if verify() then
+                good[kind] = m
+                lastInfo = kind .. ": " .. METHODS[m] .. " 성공"
+                return true
             end
         end
     end
+    good[kind] = nil
+    return false
 end
-watchSyrups()
 
-local function learnSyrup(title)
-    local flavor = title:find("시럽") and flavorOf(title)
-    if flavor and lastSyrup and not syrupMap[flavor] then
-        syrupMap[flavor] = lastSyrup
-    end
+local function growing(timeout)
+    local a = level()
+    return waitFor(function() return level() > a + 0.004 end, timeout)
+end
+
+local function reached()
+    local lv, lo, hi = measure()
+    return lv and lo and hi and lv >= lo + (hi - lo) * TARGET
 end
 
 ---------------------------------------------------------------
 -- 미니게임
 ---------------------------------------------------------------
-local enabled, running = false, true
-
 local function sameStage(title) return enabled and running and stageTitle() == title end
-
-local function reached(level, lo, hi)
-    return level and lo and hi and level >= lo + (hi - lo) * TARGET
-end
 
 local function doGrinder(title, station)
     local x, y = screenPos(station)
-    if not x then setStatus("그라인더가 화면에 안 보여요") task.wait(0.5) return end
-    press(x, y)
-    local t = os.clock()
-    while sameStage(title) and os.clock() - t < 8 do
-        if reached(measure()) then break end
-        RunService.RenderStepped:Wait()
+    if not x then lastInfo = "그라인더가 화면에 안 보임" task.wait(0.5) return end
+    local order = good.grinder and { good.grinder, good.grinder == 2 and 3 or 2 } or { 2, 3 }
+    for _, m in ipairs(order) do
+        if not sameStage(title) then return end
+        pressAt(m, x, y)
+        lastInfo = "그라인더: " .. METHODS[m] .. " 누르는 중"
+        if growing(0.6) then
+            good.grinder = m
+            local t = os.clock()
+            while sameStage(title) and os.clock() - t < 8 do
+                if reached() then break end
+                RunService.RenderStepped:Wait()
+            end
+            releaseAt(m, x, y)
+            lastInfo = "그라인더: " .. METHODS[m] .. " 성공"
+            return
+        end
+        releaseAt(m, x, y)
+        task.wait(0.3)
     end
-    release(x, y)
+    good.grinder = nil
+    lastInfo = "그라인더: 누르기가 안 먹힘"
 end
 
 local function doEspresso(title, station)
-    local before = measure() or 0
-    task.wait(0.3)
-    local now = measure() or 0
-    if now <= before + 0.001 then clickStation(station) end -- 아직 추출 전이면 시작
+    if not growing(0.4) then
+        if not smartClick("espresso", station, function() return growing(1.0) end) then
+            lastInfo = "에스프레소: 시작이 안 먹힘"
+            return
+        end
+    end
     local t = os.clock()
     while sameStage(title) and os.clock() - t < 10 do
-        if reached(measure()) then
-            clickStation(station) -- 멈추기
+        if reached() then
+            smartClick("espresso", station, function()
+                return not sameStage(title) or not growing(0.3)
+            end)
             return
         end
         RunService.RenderStepped:Wait()
@@ -296,41 +346,52 @@ local function doEspresso(title, station)
 end
 
 local function doSteam(title, station)
-    local t = os.clock()
+    if not smartClick("steam", station, function() return growing(0.6) end) then
+        lastInfo = "스팀: 연타가 안 먹힘"
+        return
+    end
+    local t, lastGrow, lastLv = os.clock(), os.clock(), level()
     while sameStage(title) and os.clock() - t < 15 do
-        clickStation(station)
+        clickWith(good.steam or 1, station)
         task.wait(TAP_GAP)
+        local lv = level()
+        if lv > lastLv + 0.001 then lastGrow, lastLv = os.clock(), lv end
+        if os.clock() - lastGrow > 1.5 then
+            -- 안 차오르면 다른 방식으로 다시 찾기
+            lastGrow = os.clock()
+            smartClick("steam", station, function() return growing(0.6) end)
+        end
     end
 end
 
 local function syrupCount(title)
     if title:find("바닐라") then return 2 end
     if title:find("카라멜") or title:find("캬라멜") then return 3 end
-    return 12 -- 모르는 시럽: 단계가 끝날 때까지
+    return 12
 end
 
-local function doSyrup(title)
-    local t, n, need = os.clock(), 0, syrupCount(title)
-    while sameStage(title) and os.clock() - t < 8 and n < need do
-        local play = workspace:FindFirstChild("PartTimeCafePlay")
-        local target = play and (play:FindFirstChild("Body", true) or play:FindFirstChildWhichIsA("BasePart", true))
-        local x, y = screenPos(target)
-        if x then
-            tap(x, y)
-            n += 1
+local function doSyrup(title, station)
+    local need, n = syrupCount(title), 0
+    local t = os.clock()
+    while sameStage(title) and n < need and os.clock() - t < 10 do
+        local ok = smartClick("syrup", cupObj(), function() return growing(0.6) end, { 2, 3 })
+        if not ok and station then
+            ok = smartClick("syrupStation", station, function() return growing(0.6) end)
         end
+        if not ok then lastInfo = "시럽: 펌핑이 안 먹힘" return end
+        n += 1
         task.wait(SYRUP_GAP)
     end
 end
 
 local function playStage(title)
-    if title:find("시럽") then return doSyrup(title) end
-    local station, why = stationFor(title)
-    if not station then setStatus(why) task.wait(0.5) return end
+    local station = stationFor(title)
+    if title:find("시럽") then return doSyrup(title, station) end
+    if not station then lastInfo = "모르는 단계: " .. title task.wait(0.5) return end
     if title:find("그라인더") or title:find("원두") then return doGrinder(title, station) end
     if title:find("에스프레소") or title:find("샷") then return doEspresso(title, station) end
     if title:find("스팀") or title:find("우유") then return doSteam(title, station) end
-    setStatus("모르는 단계: " .. title)
+    lastInfo = "모르는 단계: " .. title
     task.wait(0.5)
 end
 
@@ -338,7 +399,6 @@ end
 -- 메인 반복
 ---------------------------------------------------------------
 task.spawn(function()
-    local lastClickAt, lastStep, tries = 0, nil, 0
     while running do
         if not enabled then
             task.wait(0.3)
@@ -346,37 +406,35 @@ task.spawn(function()
         end
         local title = stageTitle()
         if title and title ~= "" then
-            learnSyrup(title)
             setStatus("미니게임: " .. title)
             local ok, err = pcall(playStage, title)
-            if not ok then setStatus("오류: " .. tostring(err)) task.wait(1) end
-            if held then release(held[1], held[2]) end
+            if not ok then lastInfo = "오류: " .. tostring(err) end
+            releaseHeld()
+            setStatus("미니게임 끝: " .. title)
             local t = os.clock()
             while running and stageTitle() == title and os.clock() - t < 5 do task.wait(0.1) end
-            tries = 0
+            task.wait(0.3)
         else
-            local step = pendingStep()
+            local step, raw, count = pendingStep()
             if not step then
-                setStatus("켜짐 · 주문 기다리는 중")
+                setStatus(string.format("켜짐 · 주문 기다리는 중\n(카드 글자 %d줄, 단계 %d개)", raw or 0, count or 0))
+                task.wait(0.3)
             else
                 local station, why = stationFor(step)
                 if not station then
                     setStatus(why)
-                elseif os.clock() - lastClickAt > 2 then
-                    tries = (lastStep == step) and (tries + 1) or 0
-                    lastStep = step
-                    if tries >= 3 then
+                    task.wait(0.5)
+                else
+                    setStatus("미니게임 시작: " .. step)
+                    local ok = smartClick("start", station, function()
+                        return waitFor(function() return stageTitle() ~= nil end, 1.5)
+                    end)
+                    if not ok then
                         setStatus("기계가 반응 안 함: " .. step .. "\n기계 가까이 가 주세요")
-                        tries = 0
-                        lastClickAt = os.clock() + 2
-                    else
-                        clickStation(station)
-                        lastClickAt = os.clock()
-                        setStatus("기계 누름: " .. step)
+                        task.wait(2)
                     end
                 end
             end
-            task.wait(0.15)
         end
     end
 end)
@@ -393,18 +451,18 @@ table.insert(conns, toggleBtn.Activated:Connect(function()
     else
         toggleBtn.Text = "▶ 자동 켜기"
         toggleBtn.BackgroundColor3 = GREEN
-        if held then release(held[1], held[2]) end
+        releaseHeld()
         setStatus("꺼짐")
     end
 end))
 
 env.MC_CafeAuto_Cleanup = function()
     enabled, running = false, false
-    if held then pcall(release, held[1], held[2]) end
+    pcall(releaseHeld)
     for _, cn in ipairs(conns) do cn:Disconnect() end
     gui:Destroy()
 end
 
 table.insert(conns, closeBtn.Activated:Connect(function() env.MC_CafeAuto_Cleanup() end))
 
-print("[카페 자동] 창 열림")
+print("[카페 자동 v2] 창 열림")
