@@ -6,6 +6,7 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local VIM = game:GetService("VirtualInputManager")
+local GuiService = game:GetService("GuiService")
 local p = Players.LocalPlayer
 while not p do task.wait() p = Players.LocalPlayer end
 
@@ -24,6 +25,8 @@ local ALLOW_MOUSE = false
 local STEAM_METHODS = ALLOW_MOUSE and { 2, 3 } or { 2 } -- 스팀 연타: 2 터치, 3 마우스
 local SYRUP_GAP = 0.1   -- 시럽 펌핑 간격 (초). 펌핑이 빠지면 늘리기
 local TOUCH_ID = 7      -- 가짜 터치 번호
+local REAPPLY = true    -- 알바가 끝나면 휴대폰으로 카페 5분 알바에 다시 지원
+local JOB_DURATION = "S5" -- 지원할 시간 버튼 (S1 = 1분, S3 = 3분, S5 = 5분)
 
 ---------------------------------------------------------------
 -- 화면
@@ -35,7 +38,7 @@ gui.DisplayOrder = 100
 gui.Parent = parent
 
 local frame = Instance.new("Frame", gui)
-frame.Size = UDim2.new(0, 250, 0, 140)
+frame.Size = UDim2.new(0, 250, 0, 175)
 frame.Position = UDim2.new(0, 10, 0, 110)
 frame.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
 frame.BackgroundTransparency = 0.1
@@ -60,10 +63,17 @@ end
 
 local toggleBtn = makeBtn("▶ 자동 켜기", 5, 160, GREEN)
 local closeBtn = makeBtn("✖ 닫기", 170, 75, Color3.fromRGB(90, 40, 40))
+local reapplyBtn = makeBtn("", 5, 240, Color3.fromRGB(50, 50, 90))
+reapplyBtn.Position = UDim2.new(0, 5, 0, 40)
+reapplyBtn.Size = UDim2.new(0, 240, 0, 26)
+local function updateReapplyBtn()
+    reapplyBtn.Text = REAPPLY and "🔁 알바 끝나면 다시 지원: 켬" or "🔁 알바 끝나면 다시 지원: 끔"
+end
+updateReapplyBtn()
 
 local status = Instance.new("TextLabel", frame)
-status.Size = UDim2.new(1, -10, 1, -45)
-status.Position = UDim2.new(0, 5, 0, 40)
+status.Size = UDim2.new(1, -10, 1, -75)
+status.Position = UDim2.new(0, 5, 0, 70)
 status.BackgroundTransparency = 1
 status.TextColor3 = Color3.fromRGB(230, 230, 230)
 status.Font = Enum.Font.Code
@@ -462,15 +472,238 @@ local function playStage(title)
 end
 
 ---------------------------------------------------------------
+-- 알바 다시 지원 (휴대폰 → 알바 → 카페 5분 → 지원하기 → 화살표 위치로 이동)
+---------------------------------------------------------------
+local homePos -- 알바 중 서 있던 자리 (다시 돌아올 곳)
+
+local function jobActive()
+    local g = cafeGui()
+    return g ~= nil and g.Enabled
+end
+
+local function isShown(o)
+    local cur = o
+    while cur and cur ~= pg do
+        if cur:IsA("GuiObject") and not cur.Visible then return false end
+        if cur:IsA("ScreenGui") and not cur.Enabled then return false end
+        cur = cur.Parent
+    end
+    return cur == pg
+end
+
+local function guiCenter(b)
+    local sg = b:FindFirstAncestorWhichIsA("ScreenGui")
+    local inset = (sg and sg.IgnoreGuiInset) and Vector2.zero or GuiService:GetGuiInset()
+    local c = b.AbsolutePosition + b.AbsoluteSize / 2 + inset
+    return c.X, c.Y
+end
+
+-- 버튼의 겉모습 (눌러서 선택됐는지 비교용)
+local function look(b)
+    local t = {}
+    local function add(o)
+        pcall(function()
+            if o:IsA("GuiObject") then table.insert(t, tostring(o.BackgroundColor3) .. o.BackgroundTransparency) end
+            if o:IsA("TextLabel") or o:IsA("TextButton") then table.insert(t, tostring(o.TextColor3) .. o.Text) end
+            if o:IsA("ImageLabel") or o:IsA("ImageButton") then table.insert(t, tostring(o.ImageColor3) .. o.Image) end
+            if o:IsA("UIStroke") then table.insert(t, tostring(o.Color) .. o.Transparency .. tostring(o.Enabled)) end
+            if o:IsA("GuiObject") then table.insert(t, tostring(o.Visible)) end
+        end)
+    end
+    add(b)
+    for _, d in ipairs(b:GetDescendants()) do add(d) end
+    return table.concat(t, "|")
+end
+
+-- 화면 버튼 누르기: 신호 → 터치 순서로 시도하고 verify로 확인
+local function pressGui(b, verify)
+    local tries = {
+        function() return firesignal and pcall(firesignal, b.MouseButton1Click) end,
+        function() return firesignal and pcall(firesignal, b.Activated) end,
+        function()
+            if not isShown(b) then return false end
+            local x, y = guiCenter(b)
+            tapAt(2, x, y)
+            return true
+        end,
+        function() return firesignal and pcall(firesignal, b.MouseButton1Down) end,
+    }
+    for _, try in ipairs(tries) do
+        if not (enabled and running) then return false end
+        local ok, did = pcall(try)
+        if ok and did and verify() then return true end
+    end
+    return false
+end
+
+local function phoneParts()
+    local hud = pg:FindFirstChild("MainHudGui")
+    local side = hud and hud:FindFirstChild("SideBar")
+    local btn = side and side:FindFirstChild("PhoneButton")
+    local root = hud and hud:FindFirstChild("PhoneRoot")
+    local win = root and root:FindFirstChild("PhoneWindow")
+    local screen = win and win:FindFirstChild("Screen")
+    local pages = screen and screen:FindFirstChild("Pages")
+    return btn, root, pages
+end
+
+local function closePhone()
+    local btn, root = phoneParts()
+    if btn and root and root.Visible then
+        pressGui(btn, function() return waitFor(function() return not root.Visible end, 0.8) end)
+    end
+end
+
+-- 알바 목록에서 카페 알바 칸 찾기
+local function findCafeCard(page)
+    for _, d in ipairs(page:GetDescendants()) do
+        if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Text:find("카페") then
+            local cur = d.Parent
+            while cur and cur ~= page do
+                if cur:FindFirstChild("ApplyButton", true) then return cur end
+                cur = cur.Parent
+            end
+        end
+    end
+    -- 지원하기 버튼이 하나뿐이면 그 칸
+    local applies = {}
+    for _, d in ipairs(page:GetDescendants()) do
+        if d.Name == "ApplyButton" then table.insert(applies, d) end
+    end
+    if #applies == 1 then return applies[1].Parent end
+    return nil
+end
+
+local function scrollTo(o)
+    local sf = o:FindFirstAncestorWhichIsA("ScrollingFrame")
+    if not sf then return end
+    local y = o.AbsolutePosition.Y - sf.AbsolutePosition.Y + sf.CanvasPosition.Y
+    sf.CanvasPosition = Vector2.new(sf.CanvasPosition.X, math.max(0, y - 10))
+    task.wait(0.15)
+end
+
+local function walkTo(pos, done, timeout)
+    local c = p.Character
+    local hum = c and c:FindFirstChildOfClass("Humanoid")
+    local root = c and c:FindFirstChild("HumanoidRootPart")
+    if not (hum and root) then return false end
+    local t, issued = os.clock(), 0
+    while running and enabled and os.clock() - t < timeout do
+        if done and done() then return true end
+        local flat = Vector3.new(pos.X, root.Position.Y, pos.Z)
+        if (flat - root.Position).Magnitude < 1.5 then return true end
+        if os.clock() - issued > 2 then
+            hum:MoveTo(pos)
+            issued = os.clock()
+        end
+        task.wait(0.1)
+    end
+    return done and done() or false
+end
+
+local function reapply()
+    local phoneBtn, phoneRoot, pages = phoneParts()
+    if not (phoneBtn and phoneRoot and pages) then return false, "휴대폰을 못 찾음" end
+
+    -- 1. 휴대폰 열기
+    setStatus("다시 지원: 휴대폰 여는 중")
+    if not phoneRoot.Visible then
+        if not pressGui(phoneBtn, function() return waitFor(function() return phoneRoot.Visible end, 1) end) then
+            return false, "휴대폰이 안 열림"
+        end
+    end
+
+    -- 2. 알바 앱
+    setStatus("다시 지원: 알바 앱 여는 중")
+    local function ptPage()
+        local pp = pages:FindFirstChild("PartTime")
+        return pp and pp.Visible and pp
+    end
+    if not ptPage() then
+        local home = pages:FindFirstChild("Home")
+        local app = home and home:FindFirstChild("PartTimeApp")
+        if not app then return false, "알바 앱을 못 찾음" end
+        if not pressGui(app, function() return waitFor(function() return ptPage() ~= nil end, 1.5) end) then
+            return false, "알바 앱이 안 열림"
+        end
+    end
+    task.wait(0.2) -- 목록이 채워질 시간
+
+    -- 3. 카페 알바 칸 → 5분 → 지원하기
+    setStatus("다시 지원: 카페 알바 찾는 중")
+    local page = ptPage()
+    local card = page and findCafeCard(page)
+    if not card then return false, "목록에서 카페 알바를 못 찾음" end
+    scrollTo(card)
+    local dur = card:FindFirstChild(JOB_DURATION, true)
+    if dur then
+        local before = look(dur)
+        pressGui(dur, function() return waitFor(function() return look(dur) ~= before end, 0.4) end)
+        task.wait(0.1)
+    end
+    local apply = card:FindFirstChild("ApplyButton", true)
+    if not apply then return false, "지원하기 버튼을 못 찾음" end
+    scrollTo(apply)
+    setStatus("다시 지원: 지원하기 누르는 중")
+    if not pressGui(apply, function()
+        return waitFor(function() return workspace:FindFirstChild("PartTimeStartTarget") ~= nil or jobActive() end, 2)
+    end) then
+        return false, "지원하기가 안 먹힘"
+    end
+
+    -- 4. 휴대폰 닫고 화살표 위치로 이동
+    closePhone()
+    local target = workspace:FindFirstChild("PartTimeStartTarget")
+    if target and not jobActive() then
+        setStatus("다시 지원: 화살표 위치로 이동 중")
+        walkTo(target.Position, jobActive, 15)
+    end
+    if not waitFor(jobActive, 3) then return false, "도착했는데 알바가 시작 안 됨" end
+    closePhone()
+
+    -- 5. 일하던 자리로 돌아가기
+    if homePos then
+        setStatus("다시 지원: 일하던 자리로 이동 중")
+        walkTo(homePos, nil, 8)
+    end
+    return true
+end
+
+---------------------------------------------------------------
 -- 메인 반복
 ---------------------------------------------------------------
 task.spawn(function()
     local lastStation, lastEnd = nil, 0
+    local offSince
     while running do
         if not enabled then
             task.wait(0.3)
             continue
         end
+        -- 알바가 끝났으면 다시 지원
+        if not jobActive() then
+            offSince = offSince or os.clock()
+            if not REAPPLY then
+                setStatus("알바 중이 아님 (다시 지원 꺼짐)")
+            elseif os.clock() - offSince > 1.5 then
+                local ok, res, why = pcall(reapply)
+                if not ok then
+                    setStatus("다시 지원 오류: " .. tostring(res))
+                    task.wait(3)
+                elseif not res then
+                    setStatus("다시 지원 실패: " .. tostring(why) .. "\n3초 뒤 다시 시도")
+                    task.wait(3)
+                else
+                    lastSummary = "알바 다시 시작함"
+                end
+                offSince = nil
+            else
+                setStatus("알바 끝난 것 같음 · 확인 중")
+            end
+            task.wait(0.2)
+            continue
+        end
+        offSince = nil
         local title = stageTitle()
         if title == "" then
             task.wait(0.03) -- 미니게임 창은 떴는데 제목이 아직
@@ -528,9 +761,19 @@ end)
 ---------------------------------------------------------------
 -- 버튼
 ---------------------------------------------------------------
+table.insert(conns, reapplyBtn.Activated:Connect(function()
+    REAPPLY = not REAPPLY
+    updateReapplyBtn()
+end))
+
 table.insert(conns, toggleBtn.Activated:Connect(function()
     enabled = not enabled
     if enabled then
+        if jobActive() then
+            local c = p.Character
+            local r = c and c:FindFirstChild("HumanoidRootPart")
+            if r then homePos = r.Position end -- 지금 서 있는 자리를 일하는 자리로 기억
+        end
         toggleBtn.Text = "■ 자동 끄기"
         toggleBtn.BackgroundColor3 = RED
         setStatus("켜짐")
