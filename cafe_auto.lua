@@ -39,7 +39,7 @@ gui.Parent = parent
 
 local frame = Instance.new("Frame", gui)
 frame.Size = UDim2.new(0, 250, 0, 175)
-frame.Position = UDim2.new(0, 10, 0, 110)
+frame.Position = UDim2.new(0.5, -125, 0, 5) -- 화면 위쪽 가운데
 frame.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
 frame.BackgroundTransparency = 0.1
 frame.BorderSizePixel = 0
@@ -474,7 +474,8 @@ end
 ---------------------------------------------------------------
 -- 알바 다시 지원 (휴대폰 → 알바 → 카페 5분 → 지원하기 → 화살표 위치로 이동)
 ---------------------------------------------------------------
-local homePos -- 알바 중 서 있던 자리 (다시 돌아올 곳)
+local homePos  -- 자동을 켠 자리 (알바 다시 시작 뒤 돌아올 곳)
+local homeLook -- 그때 보던 방향
 
 local function jobActive()
     local g = cafeGui()
@@ -681,8 +682,17 @@ local function reapply()
 
     -- 5. 일하던 자리로 돌아가기
     if homePos then
-        setStatus("다시 지원: 일하던 자리로 이동 중")
-        walkTo(homePos, nil, 8)
+        setStatus("다시 지원: 자동 켠 자리로 돌아가는 중")
+        task.wait(0.3) -- 알바 시작 연출 동안 잠깐
+        if not walkTo(homePos, nil, 10) then
+            return false, "자동 켠 자리로 못 돌아감"
+        end
+        -- 원래 보던 방향으로 몸 돌리기
+        local c = p.Character
+        local r = c and c:FindFirstChild("HumanoidRootPart")
+        if r and homeLook then
+            r.CFrame = CFrame.lookAt(r.Position, r.Position + homeLook)
+        end
     end
     return true
 end
@@ -787,10 +797,11 @@ end))
 table.insert(conns, toggleBtn.Activated:Connect(function()
     enabled = not enabled
     if enabled then
-        if jobActive() then
-            local c = p.Character
-            local r = c and c:FindFirstChild("HumanoidRootPart")
-            if r then homePos = r.Position end -- 지금 서 있는 자리를 일하는 자리로 기억
+        local c = p.Character
+        local r = c and c:FindFirstChild("HumanoidRootPart")
+        if r then
+            homePos = r.Position -- 자동을 켠 자리를 일하는 자리로 기억
+            homeLook = Vector3.new(r.CFrame.LookVector.X, 0, r.CFrame.LookVector.Z)
         end
         toggleBtn.Text = "■ 자동 끄기"
         toggleBtn.BackgroundColor3 = RED
