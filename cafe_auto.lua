@@ -25,6 +25,7 @@ local TAP_GAP = 0.02    -- 우유 스팀 연타 사이 쉬는 시간 (초). 누�
 local UIS = game:GetService("UserInputService")
 local PC = env.MC_CafePC
 if PC == nil then PC = UIS.KeyboardEnabled and not UIS.TouchEnabled end
+env.MC_CafePC = nil -- 한 번만 적용 (다음에 패드 버전으로 실행해도 섞이지 않게)
 local ALLOW_MOUSE = PC
 local TAP = PC and 3 or 2 -- 기본 누르기 방식: 2 터치, 3 마우스
 local STEAM_METHODS = { TAP } -- 스팀 연타 방식
