@@ -72,6 +72,7 @@ status.Text = "꺼짐"
 
 local METHODS = { "신호", "터치", "마우스", "fireclickdetector" }
 local good = {} -- [동작 종류] = 반응한 입력 방식 번호
+local failCount = {}
 local lastInfo = ""
 
 local function setStatus(s)
@@ -276,12 +277,18 @@ local function smartClick(kind, obj, verify, methods)
             lastInfo = kind .. ": " .. METHODS[m] .. " 시도"
             if verify() then
                 good[kind] = m
+                failCount[kind] = 0
                 lastInfo = kind .. ": " .. METHODS[m] .. " 성공"
                 return true
             end
         end
     end
-    good[kind] = nil
+    -- 기억한 방식은 두 번 연속 다 실패할 때만 잊기 (카드 갱신이 늦어서 한 번 헛누른 경우 대비)
+    failCount[kind] = (failCount[kind] or 0) + 1
+    if failCount[kind] >= 2 then
+        good[kind] = nil
+        failCount[kind] = 0
+    end
     return false
 end
 
@@ -399,6 +406,7 @@ end
 -- 메인 반복
 ---------------------------------------------------------------
 task.spawn(function()
+    local lastStation, lastEnd = nil, 0
     while running do
         if not enabled then
             task.wait(0.3)
@@ -412,27 +420,30 @@ task.spawn(function()
             releaseHeld()
             setStatus("미니게임 끝: " .. title)
             local t = os.clock()
-            while running and stageTitle() == title and os.clock() - t < 5 do task.wait(0.1) end
-            task.wait(0.3)
+            while running and stageTitle() == title and os.clock() - t < 5 do task.wait(0.05) end
+            lastStation, lastEnd = stationFor(title), os.clock()
         else
             local step, raw, count = pendingStep()
+            local station, why
+            if step then station, why = stationFor(step) end
             if not step then
                 setStatus(string.format("켜짐 · 주문 기다리는 중\n(카드 글자 %d줄, 단계 %d개)", raw or 0, count or 0))
-                task.wait(0.3)
+                task.wait(0.1)
+            elseif not station then
+                setStatus(why)
+                task.wait(0.5)
+            elseif station == lastStation and os.clock() - lastEnd < 1.5 then
+                -- 방금 끝낸 기계: 주문 카드에 (완료)가 아직 안 붙은 것. 잠깐 기다림
+                task.wait(0.05)
             else
-                local station, why = stationFor(step)
-                if not station then
-                    setStatus(why)
-                    task.wait(0.5)
-                else
-                    setStatus("미니게임 시작: " .. step)
-                    local ok = smartClick("start", station, function()
-                        return waitFor(function() return stageTitle() ~= nil end, 1.5)
-                    end)
-                    if not ok then
-                        setStatus("기계가 반응 안 함: " .. step .. "\n기계 가까이 가 주세요")
-                        task.wait(2)
-                    end
+                setStatus("미니게임 시작: " .. step)
+                local wait = good.start and 0.8 or 1.2
+                local ok = smartClick("start", station, function()
+                    return waitFor(function() return stageTitle() ~= nil end, wait)
+                end)
+                if not ok then
+                    setStatus("기계가 반응 안 함: " .. step .. "\n기계 가까이 가 주세요")
+                    task.wait(1)
                 end
             end
         end
