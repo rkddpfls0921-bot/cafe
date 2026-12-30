@@ -30,6 +30,7 @@ local ALLOW_MOUSE = PC
 local TAP = PC and 3 or 2 -- 기본 누르기 방식: 2 터치, 3 마우스
 local STEAM_METHODS = { TAP } -- 스팀 연타 방식
 local SYRUP_GAP = 0.1   -- 시럽 펌핑 간격 (초). 펌핑이 빠지면 늘리기
+local SYRUP_TAP_GAP = 0.02 -- 시럽 연타 사이 쉬는 시간 (초). 펌핑이 빠지거나 넘치면 늘리기
 local TOUCH_ID = 7      -- 가짜 터치 번호
 local REAPPLY = true    -- 알바가 끝나면 휴대폰으로 카페 5분 알바에 다시 지원
 local JOB_DURATION = "S5" -- 지원할 시간 버튼 (S1 = 1분, S3 = 3분, S5 = 5분)
@@ -448,23 +449,33 @@ local function pumpFast(station)
     return clickWith(good.syrup or TAP, cupObj())
 end
 
+-- 시럽: 우유 스팀처럼 단계가 끝날 때까지 컵을 빠르게 연타
 local function doSyrup(title, station)
     if not playReady(false) then lastInfo = "시럽: 컵이 안 나타남" return false end
-    local need = syrupCount(title)
-    -- 확인 없이 정해진 횟수만큼 바로 펌핑
-    for i = 1, need do
-        if not sameStage(title) then return true end
-        pumpFast(station)
-        if i < need then task.wait(SYRUP_GAP) end
+    local t, n = os.clock(), 0
+    local lastGrow, lastLv = os.clock(), level()
+    lastInfo = "시럽: 연타 중"
+    while sameStage(title) and os.clock() - t < 10 do
+        local x, y = screenPos(cupObj())
+        if not x then
+            lastInfo = "시럽: 컵이 화면에 안 보임"
+            task.wait(0.2)
+        else
+            pressAt(good.syrup or TAP, x, y)
+            task.wait()
+            releaseAt(good.syrup or TAP, x, y)
+            n += 1
+            task.wait(SYRUP_TAP_GAP)
+            local lv = level()
+            if lv > lastLv + 0.001 then lastGrow, lastLv = os.clock(), lv end
+            -- 1.5초 동안 안 차오르면 시럽 기계 쪽을 눌러 보기
+            if os.clock() - lastGrow > 1.5 and station then
+                lastGrow = os.clock()
+                smartClick("syrupStation", station, function() return growing(0.5) end)
+            end
+        end
     end
-    lastInfo = "시럽: " .. need .. "번 펌핑"
-    -- 빠진 펌핑이 있어서 안 끝났으면 확인하면서 하나씩 더
-    local t = os.clock()
-    while os.clock() - t < 5 do
-        if waitFor(function() return not sameStage(title) end, 0.4) then return true end
-        if not sameStage(title) then return true end
-        if not pumpVerified(station) then lastInfo = "시럽: 펌핑이 안 먹힘" return false end
-    end
+    lastInfo = "시럽: " .. n .. "번 누름"
     return true
 end
 
