@@ -18,7 +18,7 @@ local parent = (gethui and gethui()) or pg
 local conns = {}
 
 local CAFE_GUI = "PartTimeCafeGui"
-local TARGET = 0.3      -- 초록 구간 안 목표 지점 (0 = 아래 줄, 1 = 위 줄). 낮을수록 빨리 끝남. 모자라서 실패하면 높이기
+local TARGET = 0.05     -- 초록 구간 안 목표 지점 (0 = 아래 줄, 1 = 위 줄). 낮을수록 빨리 끝남. 모자라서 실패하면 높이기
 local TAP_GAP = 0.02    -- 우유 스팀 연타 사이 쉬는 시간 (초). 누락되면 조금 늘리기
 -- 컴퓨터/패드 구분. 컴퓨터 버전(cafe_auto_pc.lua)은 MC_CafePC = true로 실행함
 -- 컴퓨터: 마우스로 누름 / 패드: 터치로 누름 (패드에서 마우스 입력은 캐릭터 조작을 막음)
