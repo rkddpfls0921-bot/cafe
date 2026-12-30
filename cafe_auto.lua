@@ -662,10 +662,11 @@ end
 
 local function pressConfirm()
     -- 결과 창이 뜰 때까지 최대 3초 기다리고, 여러 개 뜨면 차례로 닫기
-    for _ = 1, 3 do
+    for i = 1, 3 do
         local cb
         local t = os.clock()
-        while running and enabled and os.clock() - t < 3 do
+        local limit = (i == 1) and 3 or 0.6 -- 두 번째부터는 잠깐만 확인
+        while running and enabled and os.clock() - t < limit do
             cb = findConfirm()
             if cb then break end
             task.wait(0.2)
