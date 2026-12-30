@@ -635,7 +635,52 @@ local function walkTo(pos, done, timeout)
     return done and done() or false
 end
 
+-- 알바가 끝나면 뜨는 결과 창의 "확인" 버튼 찾기
+local function buttonText(b)
+    local t = {}
+    if b:IsA("TextButton") then table.insert(t, b.Text) end
+    for _, d in ipairs(b:GetDescendants()) do
+        if d:IsA("TextLabel") and d.Visible then table.insert(t, d.Text) end
+    end
+    return (table.concat(t, " "):gsub("<[^>]+>", ""))
+end
+
+local function findConfirm()
+    local best, bestScore
+    for _, d in ipairs(pg:GetDescendants()) do
+        if d:IsA("GuiButton") and not d:IsDescendantOf(gui) and buttonText(d):find("확인") and isShown(d) then
+            local path = d:GetFullName():lower()
+            local score = 1
+            for _, w in ipairs({ "parttime", "result", "reward", "summary", "complete", "finish", "end" }) do
+                if path:find(w, 1, true) then score = 2 break end
+            end
+            if not best or score > bestScore then best, bestScore = d, score end
+        end
+    end
+    return best
+end
+
+local function pressConfirm()
+    -- 결과 창이 뜰 때까지 최대 3초 기다리고, 여러 개 뜨면 차례로 닫기
+    for _ = 1, 3 do
+        local cb
+        local t = os.clock()
+        while running and enabled and os.clock() - t < 3 do
+            cb = findConfirm()
+            if cb then break end
+            task.wait(0.2)
+        end
+        if not cb then return end
+        setStatus("다시 지원: 확인 버튼 누르는 중")
+        pressGui(cb, function() return waitFor(function() return not isShown(cb) end, 1) end)
+        task.wait(0.3)
+    end
+end
+
 local function reapply()
+    -- 0. 알바 결과 창의 확인 버튼
+    pressConfirm()
+
     local phoneBtn, phoneRoot, pages = phoneParts()
     if not (phoneBtn and phoneRoot and pages) then return false, "휴대폰을 못 찾음" end
 
